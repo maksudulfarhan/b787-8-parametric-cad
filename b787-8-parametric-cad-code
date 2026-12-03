@@ -1,0 +1,120 @@
+"""
+Parametric Baseline CAD Generator for Boeing 787-8 (CadQuery)
+Repository: b787-8-parametric-cad
+Units: Millimeters (mm) internally; reference dimensions defined in meters (m).
+"""
+
+from dataclasses import dataclass
+from pathlib import Path
+import cadquery as cq
+
+
+@dataclass(frozen=True)
+class AircraftDimensions:
+    """Reference dimensions for Boeing 787-8."""
+    length_m: float = 56.72
+    wingspan_m: float = 60.12
+    tail_height_m: float = 16.92
+    fuselage_radius_m: float = 2.88
+    wing_root_chord_m: float = 10.50
+    wing_tip_chord_m: float = 2.20
+    wing_thickness_m: float = 0.85
+    sweep_angle_deg: float = 32.2
+
+
+def build_fuselage(dims: AircraftDimensions) -> cq.Workplane:
+    """Create a simplified lofted fuselage body along the X-axis."""
+    length_mm = dims.length_m * 1000.0
+    radius_mm = dims.fuselage_radius_m * 1000.0
+
+    nose_tip = cq.Workplane("YZ").workplane(offset=0.0).circle(radius_mm * 0.05)
+    fwd_section = cq.Workplane("YZ").workplane(offset=length_mm * 0.15).circle(radius_mm)
+    mid_section = cq.Workplane("YZ").workplane(offset=length_mm * 0.72).circle(radius_mm)
+    aft_cone = cq.Workplane("YZ").workplane(offset=length_mm).circle(radius_mm * 0.12)
+
+    fuselage = (
+        nose_tip.add(fwd_section)
+        .add(mid_section)
+        .add(aft_cone)
+        .toPending()
+        .loft(ruled=False)
+    )
+    return fuselage
+
+
+def build_wings(dims: AircraftDimensions) -> cq.Workplane:
+    """Create port and starboard swept wing surfaces/solids."""
+    half_span_mm = (dims.wingspan_m * 1000.0) / 2.0
+    root_chord_mm = dims.wing_root_chord_m * 1000.0
+    tip_chord_mm = dims.wing_tip_chord_m * 1000.0
+    thickness_mm = dims.wing_thickness_m * 1000.0
+    wing_x_mm = dims.length_m * 1000.0 * 0.44
+
+    # Single-wing parametric profile extruded along span
+    single_wing = (
+        cq.Workplane("XY")
+        .moveTo(0.0, 0.0)
+        .lineTo(root_chord_mm, 0.0)
+        .lineTo(root_chord_mm * 0.75, thickness_mm)
+        .lineTo(root_chord_mm * 0.15, thickness_mm)
+        .close()
+        .extrude(half_span_mm)
+    )
+
+    # Rotate to align span along Y and apply sweep in X
+    single_wing = single_wing.rotate((0, 0, 0), (1, 0, 0), -90)
+    right_wing = single_wing.translate((wing_x_mm, 0.0, -thickness_mm * 0.3))
+    left_wing = right_wing.mirror("XZ")
+
+    return right_wing.union(left_wing)
+
+
+def build_vertical_tail(dims: AircraftDimensions) -> cq.Workplane:
+    """Create a simplified vertical stabilizer aligned with tail height."""
+    tail_height_mm = dims.tail_height_m * 1000.0
+    fuselage_top_z_mm = dims.fuselage_radius_m * 1000.0 * 0.85
+    fin_span_mm = max(tail_height_mm - fuselage_top_z_mm, 2000.0)
+    tail_x_mm = dims.length_m * 1000.0 * 0.86
+
+    fin = (
+        cq.Workplane("XZ")
+        .workplane(offset=0.0)
+        .moveTo(0.0, fuselage_top_z_mm)
+        .lineTo(7500.0, fuselage_top_z_mm)
+        .lineTo(11200.0, fuselage_top_z_mm + fin_span_mm)
+        .lineTo(8200.0, fuselage_top_z_mm + fin_span_mm)
+        .close()
+        .extrude(450.0)
+        .translate((tail_x_mm, -225.0, 0.0))
+    )
+    return fin
+
+
+def assemble_aircraft(dims: AircraftDimensions) -> cq.Compound:
+    """Assemble fuselage, wings, and vertical stabilizer into one geometry."""
+    fuselage = build_fuselage(dims)
+    wings = build_wings(dims)
+    v_tail = build_vertical_tail(dims)
+
+    parts = [
+        s for wp in (fuselage, wings, v_tail) for s in wp.solids().vals()
+    ]
+    return cq.Compound.makeCompound(parts)
+
+
+def export_step(model: cq.Compound, output_path: Path) -> None:
+    """Export the CAD assembly to a STEP file."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cq.exporters.export(model, str(output_path), exportType="STEP")
+
+
+def main() -> None:
+    dims = AircraftDimensions()
+    model = assemble_aircraft(dims)
+    output_file = Path("exports/b787_8_baseline.step")
+    export_step(model, output_file)
+    print(f"Exported STEP model successfully to: {output_file}")
+
+
+if __name__ == "__main__":
+    main()
